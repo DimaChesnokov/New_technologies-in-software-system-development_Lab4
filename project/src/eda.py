@@ -16,12 +16,12 @@ class EdaConfig:
 # 1) чтение CSV DataFrame
 def read_df(csv_path: Path, cfg: EdaConfig = EdaConfig()):
     df = pd.read_csv(csv_path)
-    df.columns = [str(c).strip().lower().replace(" ", "_") for c in df.columns]
+    df.columns = [str(c).strip().lower().replace(" ", "_") for c in df.columns] # 2)
     if cfg.date_col not in df.columns or cfg.value_col not in df.columns:
         raise ValueError(f"Ожидаются колонки '{cfg.date_col}', '{cfg.value_col}'")
     df = df[[cfg.date_col, cfg.value_col]].copy()
     df[cfg.date_col] = pd.to_datetime(df[cfg.date_col], format=DATE_FMT, errors="raise")
-    df[cfg.value_col] = pd.to_numeric(df[cfg.value_col], errors="coerce")
+    df[cfg.value_col] = pd.to_numeric(df[cfg.value_col], errors="coerce") # 3) 
     df = df.dropna(subset=[cfg.value_col]).drop_duplicates(subset=[cfg.date_col]).sort_values(cfg.date_col)
     return df.reset_index(drop=True)
 

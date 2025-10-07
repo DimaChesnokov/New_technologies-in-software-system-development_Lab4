@@ -10,21 +10,27 @@ from src.source import Source
 from src.query import get_value
 from src.annotate import annotate_csv, annotate_dir
 
+# для EDA-вкладки импортируем всё
+from src.eda import *
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Lab3 KZT→RUB GUI")
-        self.resize(820, 480)
+        self.setWindowTitle("Lab3+Lab4 KZT→RUB GUI")
+        self.resize(980, 560)
 
-        # state
+        # состояние ЛР-3
         self.input_dir: Path | None = None
         self.input_csv: Path | None = None
         self.output_dir: Path | None = None
 
-        # widgets
-        root = QtWidgets.QWidget()
-        self.setCentralWidget(root)
-        v = QtWidgets.QVBoxLayout(root)
+        tabs = QtWidgets.QTabWidget()
+        self.setCentralWidget(tabs)
+
+        # ====== Вкладка ЛР-3 ======
+        tab_lr3 = QtWidgets.QWidget()
+        tabs.addTab(tab_lr3, "ЛР-3: подготовка")
+        v = QtWidgets.QVBoxLayout(tab_lr3)
 
         # source folder + csv
         grp_src = QtWidgets.QGroupBox("Исходный датасет")
@@ -58,7 +64,7 @@ class MainWindow(QtWidgets.QMainWindow):
         h.addWidget(btn_build)
         h.addStretch(1)
 
-        # query by date визуал
+        # query by date
         grp_query = QtWidgets.QGroupBox("Запрос по дате")
         v.addWidget(grp_query)
         ql = QtWidgets.QGridLayout(grp_query)
@@ -89,7 +95,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
         v.addStretch(1)
 
-    #пункт 1. 
+        
+        tabs.addTab(EdaTab(self), "ЛР-4: EDA")
+
+    #  ЛР-3
     def pick_input_dir(self):
         path = QtWidgets.QFileDialog.getExistingDirectory(self, "Выберите папку с исходным датасетом")
         if not path:
@@ -109,7 +118,6 @@ class MainWindow(QtWidgets.QMainWindow):
         idx = self.cb_csv.currentIndex()
         self.input_csv = None if idx < 0 else Path(self.cb_csv.currentData())
 
-   #Создание аннотации
     def make_src_annotation(self):
         if self.input_csv is None:
             QtWidgets.QMessageBox.warning(self, "Не выбран CSV", "Сначала выберите исходный CSV.")
@@ -121,22 +129,21 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.information(self, "Готово", f"Аннотация сохранена:\n{out}")
 
     def build_datasets(self):
-        
+        if self.input_csv is None:
+            QtWidgets.QMessageBox.warning(self, "Не выбран CSV", "Сначала выберите исходный CSV.")
+            return
         dest = QtWidgets.QFileDialog.getExistingDirectory(self, "Выберите папку назначения")
         if not dest:
             return
         self.output_dir = Path(dest)
 
-        # X/Y
         save_XY(self.input_csv, self.output_dir / "X.csv", self.output_dir / "Y.csv")
 
-        # by_year / by_week
         by_year = self.output_dir / "by_year"; by_year.mkdir(parents=True, exist_ok=True)
         by_week = self.output_dir / "by_week"; by_week.mkdir(parents=True, exist_ok=True)
         split_by_year(self.input_csv, by_year)
         split_by_week(self.input_csv, by_week)
 
-        # annotations
         annotate_csv(self.input_csv, self.output_dir / "annotation_src.json")
         annotate_dir(by_year, self.output_dir / "annotation_by_year.json")
         annotate_dir(by_week, self.output_dir / "annotation_by_week.json")
@@ -149,18 +156,13 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.le_query_root.setText(path)
 
-
-  
     def do_query(self):
         mode = self.src_mode.currentText()
         root = self.le_query_root.text().strip()
-       
-
         d = pd.Timestamp(self.date_edit.date().toString("yyyy-MM-dd"))
         src_path = Path(root)
 
         if mode == "RAW":
-            # ожидается один CSV внутри папки
             csvs = sorted(src_path.glob("*.csv"))
             if not csvs:
                 QtWidgets.QMessageBox.warning(self, "Нет CSV", "В папке нет *.csv для RAW.")
@@ -173,3 +175,132 @@ class MainWindow(QtWidgets.QMainWindow):
 
         res = get_value(d, src)
         self.lbl_result.setText("Нет данных" if res is None else f"{res[0].date()}: {res[1]}")
+
+# ЛР-4
+class EdaTab(QtWidgets.QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cfg = EdaConfig()
+        self.df: pd.DataFrame | None = None
+        self.csv_path: Path | None = None
+
+        lay = QtWidgets.QVBoxLayout(self)
+
+        # выбор файла
+        top = QtWidgets.QHBoxLayout()
+        self.le_csv = QtWidgets.QLineEdit(); self.le_csv.setReadOnly(True)
+        btn_pick = QtWidgets.QPushButton("Выбрать CSV…")
+        btn_pick.clicked.connect(self.pick_csv)
+        top.addWidget(self.le_csv, 1); top.addWidget(btn_pick)
+        lay.addLayout(top)
+
+        # параметры
+        grid = QtWidgets.QGridLayout()
+        self.sb_threshold = QtWidgets.QDoubleSpinBox(); self.sb_threshold.setRange(0, 1e9); self.sb_threshold.setDecimals(6); self.sb_threshold.setValue(0.1)
+        self.de_start = QtWidgets.QDateEdit(QtCore.QDate.currentDate().addYears(-1)); self.de_start.setDisplayFormat("yyyy-MM-dd"); self.de_start.setCalendarPopup(True)
+        self.de_end = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.de_end.setDisplayFormat("yyyy-MM-dd"); self.de_end.setCalendarPopup(True)
+        self.sb_year = QtWidgets.QSpinBox(); self.sb_year.setRange(1900, 2100); self.sb_year.setValue(QtCore.QDate.currentDate().year())
+        self.sb_month = QtWidgets.QSpinBox(); self.sb_month.setRange(1, 12); self.sb_month.setValue(QtCore.QDate.currentDate().month())
+
+        btn_prep = QtWidgets.QPushButton("Загрузить и подготовить")
+        btn_stats = QtWidgets.QPushButton("Статистика + boxplot")
+        btn_dev = QtWidgets.QPushButton("Фильтр по отклонению ≥")
+        btn_range = QtWidgets.QPushButton("Фильтр по диапазону дат")
+        btn_group = QtWidgets.QPushButton("Группировка по месяцам (mean)")
+        btn_plot_all = QtWidgets.QPushButton("График: весь период")
+        btn_plot_month = QtWidgets.QPushButton("График: месяц + median/mean")
+
+        btn_prep.clicked.connect(self.load_and_prepare)
+        btn_stats.clicked.connect(self.show_stats)
+        btn_dev.clicked.connect(self.apply_deviation_filter)
+        btn_range.clicked.connect(self.apply_range_filter)
+        btn_group.clicked.connect(self.show_month_group)
+        btn_plot_all.clicked.connect(self.plot_all)
+        btn_plot_month.clicked.connect(self.plot_one_month)
+
+        r = 0
+        grid.addWidget(QtWidgets.QLabel("Порог отклонения:"), r, 0); grid.addWidget(self.sb_threshold, r, 1); r += 1
+        grid.addWidget(QtWidgets.QLabel("Начальная дата:"), r, 0); grid.addWidget(self.de_start, r, 1)
+        grid.addWidget(QtWidgets.QLabel("Конечная дата:"), r, 2); grid.addWidget(self.de_end, r, 3); r += 1
+        grid.addWidget(QtWidgets.QLabel("Год:"), r, 0); grid.addWidget(self.sb_year, r, 1)
+        grid.addWidget(QtWidgets.QLabel("Месяц:"), r, 2); grid.addWidget(self.sb_month, r, 3); r += 1
+        grid.addWidget(btn_prep, r, 0); grid.addWidget(btn_stats, r, 1); grid.addWidget(btn_group, r, 2); r += 1
+        grid.addWidget(btn_dev, r, 0); grid.addWidget(btn_range, r, 1); grid.addWidget(btn_plot_all, r, 2); grid.addWidget(btn_plot_month, r, 3)
+        lay.addLayout(grid)
+
+        # таблица 
+        self.tbl = QtWidgets.QTableView()
+        lay.addWidget(self.tbl)
+
+    def pick_csv(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "CSV с данными", "", "CSV (*.csv)")
+        if not path:
+            return
+        self.csv_path = Path(path)
+        self.le_csv.setText(path)
+
+    def _require_df(self) -> pd.DataFrame:
+        if self.df is None:
+            QtWidgets.QMessageBox.warning(self, "Нет данных", "Сначала загрузите CSV.")
+            raise RuntimeError("no df")
+        return self.df
+
+    def load_and_prepare(self):
+        if self.csv_path is None:
+            QtWidgets.QMessageBox.warning(self, "Нет CSV", "Выберите CSV.")
+            return
+        df = read_df(self.csv_path, self.cfg)
+        df = add_deviation_cols(df, self.cfg)
+        self.df = df
+        self._show_df(df)
+
+    def show_stats(self):
+        df = self._require_df()
+        desc, fences = describe_with_outliers(df, self.cfg)
+        QtWidgets.QMessageBox.information(self, "Статистика",
+            f"{desc.to_string()}\n\nIQR-границы: {fences[0]:.4f} .. {fences[1]:.4f}")
+
+    def apply_deviation_filter(self):
+        df = self._require_df()
+        thr = self.sb_threshold.value()
+        self.df = filter_by_deviation(df, float(thr), self.cfg)
+        self._show_df(self.df)
+
+    def apply_range_filter(self):
+        df = self._require_df()
+        s = pd.Timestamp(self.de_start.date().toString("yyyy-MM-dd"))
+        e = pd.Timestamp(self.de_end.date().toString("yyyy-MM-dd"))
+        self.df = filter_by_date_range(df, s, e, self.cfg)
+        self._show_df(self.df)
+
+    def show_month_group(self):
+        df = self._require_df()
+        grouped = groupby_month_mean(df, self.cfg)
+        self._show_df(grouped)
+
+    def plot_all(self):
+        df = self._require_df()
+        plot_full_period(df, self.cfg)
+
+    def plot_one_month(self):
+        df = self._require_df()
+        plot_month(df, int(self.sb_year.value()), int(self.sb_month.value()), self.cfg)
+
+    def _show_df(self, df: pd.DataFrame):
+        model = PandasModel(df)
+        self.tbl.setModel(model)
+
+class PandasModel(QtCore.QAbstractTableModel):
+    def __init__(self, df: pd.DataFrame):
+        super().__init__()
+        self._df = df
+
+    def rowCount(self, parent=None): return len(self._df)
+    def columnCount(self, parent=None): return self._df.shape[1]
+    def data(self, index, role=QtCore.Qt.DisplayRole):
+        if role != QtCore.Qt.DisplayRole or not index.isValid(): return None
+        val = self._df.iat[index.row(), index.column()]
+        return "" if pd.isna(val) else str(val)
+    def headerData(self, section, orientation, role=QtCore.Qt.DisplayRole):
+        if role != QtCore.Qt.DisplayRole: return None
+        return self._df.columns[section] if orientation == QtCore.Qt.Horizontal else section + 1
